@@ -1,0 +1,251 @@
+<?xml version="1.0" encoding="UTF-8"?><record_update table="sys_script_include">
+    <sys_script_include action="INSERT_OR_UPDATE">
+        <access>public</access>
+        <active>true</active>
+        <api_name>x_snc_devtools.CodeReviewEngine</api_name>
+        <caller_access/>
+        <client_callable>false</client_callable>
+        <description>Performs automated code review on update sets. Checks for OOB artifact modifications and missing code comments. Returns a compliance result used to populate a Code Review record.</description>
+        <name>CodeReviewEngine</name>
+        <script><![CDATA[var CodeReviewEngine = Class.create();
+CodeReviewEngine.prototype = {
+
+	// Tables whose payload contains a <script> field worth checking for comments
+	SCRIPT_TABLES: [
+		'sys_script_include',
+		'sys_business_rule',
+		'sys_ui_action',
+		'sys_client_script',
+		'sys_script',
+		'sys_processor',
+		'sys_transform_script',
+		'sys_ui_script',
+		'sys_rest_message_fn',
+		'sys_ws_operation'
+	],
+
+	initialize: function() {},
+
+	// ----------------------------------------------------------------
+	// Public API
+	// ----------------------------------------------------------------
+
+	/**
+	 * Review a single update set.
+	 * @param {string} updateSetSysId sys_id of sys_update_set
+	 * @returns {Object} { oobCheckPassed, commentsCheckPassed, isCompliant,
+	 *                     oobViolations[], missingComments[] }
+	 */
+	reviewUpdateSet: function(updateSetSysId) {
+		var oobViolations   = [];
+		var missingComments = [];
+
+		var gr = new GlideRecord('sys_update_xml');
+		gr.addQuery('update_set', updateSetSysId);
+		gr.query();
+
+		while (gr.next()) {
+			var type    = gr.getValue('type') || '';
+			var name    = gr.getValue('name') || '';
+			var payload = gr.getValue('payload') || '';
+
+			// Check 1: does this XML entry touch an OOB artifact?
+			if (this._isOOBArtifact(gr)) {
+				oobViolations.push(name + ' [' + type + ']');
+			}
+
+			// Check 2: do script-bearing artifacts have at least one comment?
+			if (this._isScriptType(type)) {
+				var script = this._extractScript(payload);
+				if (script && !this._hasComments(script)) {
+					missingComments.push(name + ' [' + type + ']');
+				}
+			}
+		}
+
+		return this._buildResult(oobViolations, missingComments);
+	},
+
+	/**
+	 * Review all child update sets under a parent update set.
+	 * @param {string} parentSysId sys_id of sys_update_set_parent
+	 * @returns {Object} aggregated result across all children
+	 */
+	reviewParentUpdateSet: function(parentSysId) {
+		var oobViolations   = [];
+		var missingComments = [];
+
+		var gr = new GlideRecord('sys_update_set');
+		gr.addQuery('parent', parentSysId);
+		gr.query();
+
+		while (gr.next()) {
+			var childResult = this.reviewUpdateSet(gr.getUniqueValue());
+			oobViolations   = oobViolations.concat(childResult.oobViolations);
+			missingComments = missingComments.concat(childResult.missingComments);
+		}
+
+		return this._buildResult(oobViolations, missingComments);
+	},
+
+	/**
+	 * Persist results to the x_snc_devtools_code_review table.
+	 * @returns {string} sys_id of the inserted record, or '' on failure
+	 */
+	saveReview: function(results, updateSetSysId, parentSysId, reviewType) {
+		var gr = new GlideRecord('x_snc_devtools_code_review');
+
+		if (updateSetSysId) {
+			gr.setValue('update_set', updateSetSysId);
+		}
+		if (parentSysId) {
+			gr.setValue('parent_update_set', parentSysId);
+		}
+
+		gr.setValue('review_type',           reviewType || 'update_set');
+		gr.setValue('compliance_status',     results.isCompliant ? 'compliant' : 'non_compliant');
+		gr.setValue('oob_check_status',      results.oobCheckPassed     ? 'passed' : 'failed');
+		gr.setValue('comments_check_status', results.commentsCheckPassed ? 'passed' : 'failed');
+		gr.setValue('oob_violations',        results.oobViolations.join('\n'));
+		gr.setValue('missing_comments',      results.missingComments.join('\n'));
+		gr.setValue('reviewed_by',           gs.getUserID());
+		gr.setValue('reviewed_on',           new GlideDateTime());
+
+		return gr.insert();
+	},
+
+	// ----------------------------------------------------------------
+	// Private helpers
+	// ----------------------------------------------------------------
+
+	_buildResult: function(oobViolations, missingComments) {
+		return {
+			oobCheckPassed:      oobViolations.length   === 0,
+			commentsCheckPassed: missingComments.length === 0,
+			isCompliant:         oobViolations.length   === 0 && missingComments.length === 0,
+			oobViolations:       oobViolations,
+			missingComments:     missingComments
+		};
+	},
+
+	/**
+	 * Returns true when the artifact being modified was originally shipped
+	 * by ServiceNow (i.e. scope vendor = 'ServiceNow').
+	 *
+	 * Strategy:
+	 *   1. Prefer the denormalized application.vendor field on sys_update_xml.
+	 *   2. Fall back to looking up the target record's sys_scope directly,
+	 *      which handles cases where the update XML has no application set.
+	 */
+	_isOOBArtifact: function(updateXmlGr) {
+		// Strategy 1 – application reference on the update XML record
+		var appVendor = updateXmlGr.application.vendor.toString();
+		if (appVendor === 'ServiceNow') {
+			return true;
+		}
+
+		// Strategy 2 – resolve via the target record in its own table
+		var type = updateXmlGr.getValue('type');
+		var name = updateXmlGr.getValue('name');
+
+		if (!type || !name) {
+			return false;
+		}
+
+		// update name format: "<table>_<32-char sysid>"
+		var sysId = name.substring(type.length + 1);
+		if (!sysId || sysId.length < 32) {
+			return false;
+		}
+
+		try {
+			var targetGr = new GlideRecord(type);
+			if (!targetGr.isValid()) {
+				return false;
+			}
+			if (!targetGr.get(sysId)) {
+				return false;
+			}
+
+			var scopeId = targetGr.getValue('sys_scope');
+			if (!scopeId) {
+				return false;
+			}
+
+			var scopeGr = new GlideRecord('sys_scope');
+			if (scopeGr.get(scopeId)) {
+				return scopeGr.getValue('vendor') === 'ServiceNow';
+			}
+		} catch (e) {
+			gs.warn('CodeReviewEngine._isOOBArtifact: error checking ' + name + ' – ' + e);
+		}
+
+		return false;
+	},
+
+	_isScriptType: function(type) {
+		return this.SCRIPT_TABLES.indexOf(type) > -1;
+	},
+
+	/**
+	 * Pull the raw script text out of a sys_update_xml payload.
+	 * Payloads wrap field values in CDATA or as plain XML-encoded text.
+	 */
+	_extractScript: function(payload) {
+		if (!payload) {
+			return '';
+		}
+
+		// CDATA form (most common)
+		var m = payload.match(/<script[^>]*><!\[CDATA\[([\s\S]*?)\]\]><\/script>/i);
+		if (m) {
+			return m[1];
+		}
+
+		// Plain-encoded form
+		m = payload.match(/<script[^>]*>([\s\S]*?)<\/script>/i);
+		if (m) {
+			return m[1]
+				.replace(/&lt;/g,   '<')
+				.replace(/&gt;/g,   '>')
+				.replace(/&amp;/g,  '&')
+				.replace(/&quot;/g, '"')
+				.replace(/&#13;/g,  '\r');
+		}
+
+		return '';
+	},
+
+	/**
+	 * A script "has comments" when it contains at least one non-empty
+	 * single-line comment (//) or any block comment (/* ... *).
+	 */
+	_hasComments: function(script) {
+		// Single-line comment with actual content after //
+		if (/\/\/\s*\S/.test(script)) {
+			return true;
+		}
+		// Block comment
+		if (/\/\*[\s\S]*?\*\//.test(script)) {
+			return true;
+		}
+		return false;
+	},
+
+	type: 'CodeReviewEngine'
+};
+]]></script>
+        <sys_class_name>sys_script_include</sys_class_name>
+        <sys_created_by>admin</sys_created_by>
+        <sys_created_on>2026-05-03 00:00:00</sys_created_on>
+        <sys_id>2b3c4d5e6f1a2b3c4d5e6f1a2b3c4d5e</sys_id>
+        <sys_mod_count>0</sys_mod_count>
+        <sys_name>CodeReviewEngine</sys_name>
+        <sys_package display_value="DevTools" source="x_snc_devtools">d689f6901bd38450a89720a8ec4bcbfd</sys_package>
+        <sys_policy>read</sys_policy>
+        <sys_scope display_value="DevTools">d689f6901bd38450a89720a8ec4bcbfd</sys_scope>
+        <sys_update_name>sys_script_include_2b3c4d5e6f1a2b3c4d5e6f1a2b3c4d5e</sys_update_name>
+        <sys_updated_by>admin</sys_updated_by>
+        <sys_updated_on>2026-05-03 00:00:00</sys_updated_on>
+    </sys_script_include>
+</record_update>

@@ -1,0 +1,16 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<database>
+    <element attributes="update_synch=true" extends="sys_metadata" label="Code Review" max_length="40" name="x_snc_devtools_code_review" sizeclass="4" type="collection">
+        <element label="Update Set" max_length="32" name="update_set" reference="sys_update_set" type="reference"/>
+        <element label="Parent Update Set" max_length="32" name="parent_update_set" reference="sys_update_set_parent" type="reference"/>
+        <element default_value="update_set" label="Review Type" max_length="40" name="review_type" type="string"/>
+        <element default_value="pending" label="Compliance Status" max_length="40" name="compliance_status" type="string"/>
+        <element label="OOB Check Status" max_length="40" name="oob_check_status" type="string"/>
+        <element label="Comments Check Status" max_length="40" name="comments_check_status" type="string"/>
+        <element label="OOB Violations" max_length="4000" name="oob_violations" type="string"/>
+        <element label="Missing Comments" max_length="4000" name="missing_comments" type="string"/>
+        <element label="Review Notes" max_length="4000" name="review_notes" type="string"/>
+        <element label="Reviewed By" max_length="32" name="reviewed_by" reference="sys_user" type="reference"/>
+        <element label="Reviewed On" name="reviewed_on" type="glide_date_time"/>
+    </element>
+</database>

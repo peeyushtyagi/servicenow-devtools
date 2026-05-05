@@ -5,12 +5,12 @@
         <api_name>x_snc_devtools.CodeReviewEngine</api_name>
         <caller_access/>
         <client_callable>false</client_callable>
-        <description>Performs automated code review on update sets. Checks for OOB artifact modifications and missing code comments. Returns a compliance result used to populate a Code Review record.</description>
+        <description>Performs automated code review on update sets. Checks for OOB artifact modifications and a set of scripting best practices from the ServiceNow Queensland SNUG Coding Best Practices guide. Returns a compliance result used to populate a Code Review record.</description>
         <name>CodeReviewEngine</name>
         <script><![CDATA[var CodeReviewEngine = Class.create();
 CodeReviewEngine.prototype = {
 
-	// Tables whose payload contains a <script> field worth checking for comments
+	// Artifact types whose payload contains a <script> field worth inspecting
 	SCRIPT_TABLES: [
 		'sys_script_include',
 		'sys_business_rule',
@@ -32,60 +32,46 @@ CodeReviewEngine.prototype = {
 
 	/**
 	 * Review a single update set.
-	 * @param {string} updateSetSysId sys_id of sys_update_set
-	 * @returns {Object} { oobCheckPassed, commentsCheckPassed, isCompliant,
-	 *                     oobViolations[], missingComments[] }
+	 * @param {string} updateSetSysId  sys_id of sys_update_set
+	 * @returns {Object} full results object
 	 */
 	reviewUpdateSet: function(updateSetSysId) {
-		var oobViolations   = [];
-		var missingComments = [];
+		var buckets = this._emptyBuckets();
 
 		var gr = new GlideRecord('sys_update_xml');
 		gr.addQuery('update_set', updateSetSysId);
 		gr.query();
 
 		while (gr.next()) {
-			var type    = gr.getValue('type') || '';
-			var name    = gr.getValue('name') || '';
-			var payload = gr.getValue('payload') || '';
-
-			// Check 1: does this XML entry touch an OOB artifact?
-			if (this._isOOBArtifact(gr)) {
-				oobViolations.push(name + ' [' + type + ']');
-			}
-
-			// Check 2: do script-bearing artifacts have at least one comment?
-			if (this._isScriptType(type)) {
-				var script = this._extractScript(payload);
-				if (script && !this._hasComments(script)) {
-					missingComments.push(name + ' [' + type + ']');
-				}
-			}
+			this._inspectRecord(gr, buckets);
 		}
 
-		return this._buildResult(oobViolations, missingComments);
+		return this._buildResult(buckets);
 	},
 
 	/**
 	 * Review all child update sets under a parent update set.
-	 * @param {string} parentSysId sys_id of sys_update_set_parent
+	 * @param {string} parentSysId  sys_id of sys_update_set_parent
 	 * @returns {Object} aggregated result across all children
 	 */
 	reviewParentUpdateSet: function(parentSysId) {
-		var oobViolations   = [];
-		var missingComments = [];
+		var buckets = this._emptyBuckets();
 
 		var gr = new GlideRecord('sys_update_set');
 		gr.addQuery('parent', parentSysId);
 		gr.query();
 
 		while (gr.next()) {
-			var childResult = this.reviewUpdateSet(gr.getUniqueValue());
-			oobViolations   = oobViolations.concat(childResult.oobViolations);
-			missingComments = missingComments.concat(childResult.missingComments);
+			var childGr = new GlideRecord('sys_update_xml');
+			childGr.addQuery('update_set', gr.getUniqueValue());
+			childGr.query();
+
+			while (childGr.next()) {
+				this._inspectRecord(childGr, buckets);
+			}
 		}
 
-		return this._buildResult(oobViolations, missingComments);
+		return this._buildResult(buckets);
 	},
 
 	/**
@@ -102,52 +88,158 @@ CodeReviewEngine.prototype = {
 			gr.setValue('parent_update_set', parentSysId);
 		}
 
-		gr.setValue('review_type',           reviewType || 'update_set');
-		gr.setValue('compliance_status',     results.isCompliant ? 'compliant' : 'non_compliant');
-		gr.setValue('oob_check_status',      results.oobCheckPassed     ? 'passed' : 'failed');
-		gr.setValue('comments_check_status', results.commentsCheckPassed ? 'passed' : 'failed');
-		gr.setValue('oob_violations',        results.oobViolations.join('\n'));
-		gr.setValue('missing_comments',      results.missingComments.join('\n'));
-		gr.setValue('reviewed_by',           gs.getUserID());
-		gr.setValue('reviewed_on',           new GlideDateTime());
+		gr.setValue('review_type',       reviewType || 'update_set');
+		gr.setValue('compliance_status', results.isCompliant ? 'compliant' : 'non_compliant');
+
+		// Per-check status
+		gr.setValue('oob_check_status',            results.oobCheckPassed            ? 'passed' : 'failed');
+		gr.setValue('comments_check_status',       results.commentsCheckPassed       ? 'passed' : 'failed');
+		gr.setValue('hardcoded_sysid_check_status', results.hardcodedSysIdCheckPassed ? 'passed' : 'failed');
+		gr.setValue('gs_print_check_status',       results.gsPrintCheckPassed        ? 'passed' : 'failed');
+		gr.setValue('eval_check_status',           results.evalCheckPassed           ? 'passed' : 'failed');
+		gr.setValue('setlimit_check_status',       results.setLimitCheckPassed       ? 'passed' : 'failed');
+
+		// Violation detail lists
+		gr.setValue('oob_violations',          results.oobViolations.join('\n'));
+		gr.setValue('missing_comments',        results.missingComments.join('\n'));
+		gr.setValue('hardcoded_sysid_violations', results.hardcodedSysIdViolations.join('\n'));
+		gr.setValue('gs_print_violations',     results.gsPrintViolations.join('\n'));
+		gr.setValue('eval_violations',         results.evalViolations.join('\n'));
+		gr.setValue('setlimit_violations',     results.setLimitViolations.join('\n'));
+
+		gr.setValue('reviewed_by',  gs.getUserID());
+		gr.setValue('reviewed_on',  new GlideDateTime());
 
 		return gr.insert();
 	},
 
 	// ----------------------------------------------------------------
-	// Private helpers
+	// Core inspection — called once per sys_update_xml record
 	// ----------------------------------------------------------------
 
-	_buildResult: function(oobViolations, missingComments) {
+	_inspectRecord: function(updateXmlGr, buckets) {
+		var type    = updateXmlGr.getValue('type') || '';
+		var name    = updateXmlGr.getValue('name') || '';
+		var payload = updateXmlGr.getValue('payload') || '';
+
+		// Check 1: OOB artifact
+		// Flag any artifact whose scope vendor is ServiceNow.
+		if (this._isOOBArtifact(updateXmlGr)) {
+			buckets.oobViolations.push(name + ' [' + type + ']');
+		}
+
+		if (!this._isScriptType(type)) {
+			return;
+		}
+
+		var script = this._extractScript(payload);
+		if (!script) {
+			return;
+		}
+
+		// Check 2: Code comments
+		// Every script-bearing artifact must contain at least one comment.
+		// Ref: Queensland SNUG – Code Clarity / Comments best practice.
+		if (!this._hasComments(script)) {
+			buckets.missingComments.push(name + ' [' + type + ']');
+		}
+
+		// Check 3: No hardcoded sys_ids
+		// 32-character lowercase hex literals in quotes are almost always
+		// sys_ids and should be replaced with gs.getProperty() or a lookup.
+		// Ref: Queensland SNUG – Hardcoded Values best practice.
+		var sysIds = this._findHardcodedSysIds(script);
+		if (sysIds.length > 0) {
+			buckets.hardcodedSysIdViolations.push(
+				name + ' [' + type + ']: ' + sysIds.join(', ')
+			);
+		}
+
+		// Check 4: No deprecated gs.print()
+		// gs.print() is deprecated; use gs.info(), gs.warn(), or gs.error().
+		// Ref: Queensland SNUG – Server Script Best Practices.
+		if (this._usesGsPrint(script)) {
+			buckets.gsPrintViolations.push(name + ' [' + type + ']');
+		}
+
+		// Check 5: No eval()
+		// eval() is a security risk and makes code hard to debug.
+		// Ref: Queensland SNUG – Coding Best Practices (Code Clarity / Security).
+		if (this._usesEval(script)) {
+			buckets.evalViolations.push(name + ' [' + type + ']');
+		}
+
+		// Check 6: setLimit(1) for single-record GlideRecord lookups
+		// When a GlideRecord query retrieves only one record (if/next pattern,
+		// no while loop), setLimit(1) should be called to stop the DB scan early.
+		// Ref: Queensland SNUG – Server Script Best Practices (GlideRecord).
+		if (this._missesSetLimit(script)) {
+			buckets.setLimitViolations.push(name + ' [' + type + ']');
+		}
+	},
+
+	// ----------------------------------------------------------------
+	// Result construction
+	// ----------------------------------------------------------------
+
+	_emptyBuckets: function() {
 		return {
-			oobCheckPassed:      oobViolations.length   === 0,
-			commentsCheckPassed: missingComments.length === 0,
-			isCompliant:         oobViolations.length   === 0 && missingComments.length === 0,
-			oobViolations:       oobViolations,
-			missingComments:     missingComments
+			oobViolations:            [],
+			missingComments:          [],
+			hardcodedSysIdViolations: [],
+			gsPrintViolations:        [],
+			evalViolations:           [],
+			setLimitViolations:       []
 		};
 	},
 
+	_buildResult: function(b) {
+		var allPassed =
+			b.oobViolations.length            === 0 &&
+			b.missingComments.length          === 0 &&
+			b.hardcodedSysIdViolations.length === 0 &&
+			b.gsPrintViolations.length        === 0 &&
+			b.evalViolations.length           === 0 &&
+			b.setLimitViolations.length       === 0;
+
+		return {
+			isCompliant:               allPassed,
+			oobCheckPassed:            b.oobViolations.length            === 0,
+			commentsCheckPassed:       b.missingComments.length          === 0,
+			hardcodedSysIdCheckPassed: b.hardcodedSysIdViolations.length === 0,
+			gsPrintCheckPassed:        b.gsPrintViolations.length        === 0,
+			evalCheckPassed:           b.evalViolations.length           === 0,
+			setLimitCheckPassed:       b.setLimitViolations.length       === 0,
+			oobViolations:            b.oobViolations,
+			missingComments:          b.missingComments,
+			hardcodedSysIdViolations: b.hardcodedSysIdViolations,
+			gsPrintViolations:        b.gsPrintViolations,
+			evalViolations:           b.evalViolations,
+			setLimitViolations:       b.setLimitViolations
+		};
+	},
+
+	// ----------------------------------------------------------------
+	// Check implementations
+	// ----------------------------------------------------------------
+
 	/**
 	 * Returns true when the artifact being modified was originally shipped
-	 * by ServiceNow (i.e. scope vendor = 'ServiceNow').
+	 * by ServiceNow (scope vendor = 'ServiceNow').
 	 *
 	 * Strategy:
 	 *   1. Prefer the denormalized application.vendor field on sys_update_xml.
-	 *   2. Fall back to looking up the target record's sys_scope directly,
-	 *      which handles cases where the update XML has no application set.
+	 *   2. Fall back to looking up the target record's sys_scope, which handles
+	 *      cases where the update XML has no application field set.
 	 */
 	_isOOBArtifact: function(updateXmlGr) {
-		// Strategy 1 – application reference on the update XML record
 		var appVendor = updateXmlGr.application.vendor.toString();
 		if (appVendor === 'ServiceNow') {
 			return true;
 		}
 
-		// Strategy 2 – resolve via the target record in its own table
 		var type = updateXmlGr.getValue('type');
 		var name = updateXmlGr.getValue('name');
-
 		if (!type || !name) {
 			return false;
 		}
@@ -160,28 +252,107 @@ CodeReviewEngine.prototype = {
 
 		try {
 			var targetGr = new GlideRecord(type);
-			if (!targetGr.isValid()) {
+			if (!targetGr.isValid() || !targetGr.get(sysId)) {
 				return false;
 			}
-			if (!targetGr.get(sysId)) {
-				return false;
-			}
-
 			var scopeId = targetGr.getValue('sys_scope');
 			if (!scopeId) {
 				return false;
 			}
-
 			var scopeGr = new GlideRecord('sys_scope');
 			if (scopeGr.get(scopeId)) {
 				return scopeGr.getValue('vendor') === 'ServiceNow';
 			}
 		} catch (e) {
-			gs.warn('CodeReviewEngine._isOOBArtifact: error checking ' + name + ' – ' + e);
+			gs.warn('CodeReviewEngine._isOOBArtifact: ' + name + ' – ' + e);
 		}
 
 		return false;
 	},
+
+	/**
+	 * Every script-bearing artifact must have at least one non-trivial comment.
+	 * Accepts // single-line and /* block * / styles.
+	 */
+	_hasComments: function(script) {
+		if (/\/\/\s*\S/.test(script)) {
+			return true;
+		}
+		if (/\/\*[\s\S]*?\*\//.test(script)) {
+			return true;
+		}
+		return false;
+	},
+
+	/**
+	 * Returns array of distinct 32-char hex strings found as quoted literals.
+	 * These are almost certainly hardcoded sys_ids and should be externalised
+	 * to a System Property or a named constant.
+	 */
+	_findHardcodedSysIds: function(script) {
+		var found   = {};
+		var results = [];
+		// Match hex strings inside single or double quotes
+		var re    = /['"]\s*([0-9a-f]{32})\s*['"]/gi;
+		var match;
+		while ((match = re.exec(script)) !== null) {
+			var id = match[1].toLowerCase();
+			if (!found[id]) {
+				found[id] = true;
+				results.push(id);
+			}
+		}
+		return results;
+	},
+
+	/**
+	 * gs.print() is deprecated server-side.
+	 * Developers should use gs.info(), gs.warn(), or gs.error() instead.
+	 */
+	_usesGsPrint: function(script) {
+		return /\bgs\s*\.\s*print\s*\(/.test(script);
+	},
+
+	/**
+	 * eval() should never appear in production scripts.
+	 * It poses a security risk and makes debugging very difficult.
+	 */
+	_usesEval: function(script) {
+		return /\beval\s*\(/.test(script);
+	},
+
+	/**
+	 * Detects single-record GlideRecord lookups that are missing setLimit(1).
+	 *
+	 * Pattern: script calls .query() and then branches on .next() inside an
+	 * if() — not a while() loop — without a preceding setLimit call.
+	 * Without setLimit the database scans every matching row even though only
+	 * the first is used.
+	 */
+	_missesSetLimit: function(script) {
+		// Only flag scripts that actually do a GlideRecord query
+		if (!/new\s+GlideRecord\s*\(/.test(script)) {
+			return false;
+		}
+		if (!/(\.query\s*\(\))/.test(script)) {
+			return false;
+		}
+		// If the script already calls setLimit, it's fine
+		if (/\.setLimit\s*\(/.test(script)) {
+			return false;
+		}
+		// If every next() call is inside a while loop, setLimit is optional
+		// (iterating all results). Flag only when next() appears in an if condition,
+		// indicating a single-record lookup pattern.
+		if (/if\s*\([^)]*\.next\s*\(\)/.test(script)) {
+			return true;
+		}
+		return false;
+	},
+
+	// ----------------------------------------------------------------
+	// Payload helpers
+	// ----------------------------------------------------------------
 
 	_isScriptType: function(type) {
 		return this.SCRIPT_TABLES.indexOf(type) > -1;
@@ -195,14 +366,12 @@ CodeReviewEngine.prototype = {
 		if (!payload) {
 			return '';
 		}
-
-		// CDATA form (most common)
+		// CDATA form (most common in ServiceNow payloads)
 		var m = payload.match(/<script[^>]*><!\[CDATA\[([\s\S]*?)\]\]><\/script>/i);
 		if (m) {
 			return m[1];
 		}
-
-		// Plain-encoded form
+		// Plain XML-encoded form
 		m = payload.match(/<script[^>]*>([\s\S]*?)<\/script>/i);
 		if (m) {
 			return m[1]
@@ -212,24 +381,7 @@ CodeReviewEngine.prototype = {
 				.replace(/&quot;/g, '"')
 				.replace(/&#13;/g,  '\r');
 		}
-
 		return '';
-	},
-
-	/**
-	 * A script "has comments" when it contains at least one non-empty
-	 * single-line comment (//) or any block comment (/* ... *).
-	 */
-	_hasComments: function(script) {
-		// Single-line comment with actual content after //
-		if (/\/\/\s*\S/.test(script)) {
-			return true;
-		}
-		// Block comment
-		if (/\/\*[\s\S]*?\*\//.test(script)) {
-			return true;
-		}
-		return false;
 	},
 
 	type: 'CodeReviewEngine'
@@ -239,13 +391,13 @@ CodeReviewEngine.prototype = {
         <sys_created_by>admin</sys_created_by>
         <sys_created_on>2026-05-03 00:00:00</sys_created_on>
         <sys_id>2b3c4d5e6f1a2b3c4d5e6f1a2b3c4d5e</sys_id>
-        <sys_mod_count>0</sys_mod_count>
+        <sys_mod_count>1</sys_mod_count>
         <sys_name>CodeReviewEngine</sys_name>
         <sys_package display_value="DevTools" source="x_snc_devtools">d689f6901bd38450a89720a8ec4bcbfd</sys_package>
         <sys_policy>read</sys_policy>
         <sys_scope display_value="DevTools">d689f6901bd38450a89720a8ec4bcbfd</sys_scope>
         <sys_update_name>sys_script_include_2b3c4d5e6f1a2b3c4d5e6f1a2b3c4d5e</sys_update_name>
         <sys_updated_by>admin</sys_updated_by>
-        <sys_updated_on>2026-05-03 00:00:00</sys_updated_on>
+        <sys_updated_on>2026-05-05 00:00:00</sys_updated_on>
     </sys_script_include>
 </record_update>

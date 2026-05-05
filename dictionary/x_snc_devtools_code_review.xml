@@ -7,8 +7,16 @@
         <element default_value="pending" label="Compliance Status" max_length="40" name="compliance_status" type="string"/>
         <element label="OOB Check Status" max_length="40" name="oob_check_status" type="string"/>
         <element label="Comments Check Status" max_length="40" name="comments_check_status" type="string"/>
+        <element label="Hardcoded Sys ID Check Status" max_length="40" name="hardcoded_sysid_check_status" type="string"/>
+        <element label="Deprecated gs.print Check Status" max_length="40" name="gs_print_check_status" type="string"/>
+        <element label="eval() Check Status" max_length="40" name="eval_check_status" type="string"/>
+        <element label="setLimit Check Status" max_length="40" name="setlimit_check_status" type="string"/>
         <element label="OOB Violations" max_length="4000" name="oob_violations" type="string"/>
         <element label="Missing Comments" max_length="4000" name="missing_comments" type="string"/>
+        <element label="Hardcoded Sys ID Violations" max_length="4000" name="hardcoded_sysid_violations" type="string"/>
+        <element label="Deprecated gs.print Violations" max_length="4000" name="gs_print_violations" type="string"/>
+        <element label="eval() Violations" max_length="4000" name="eval_violations" type="string"/>
+        <element label="Missing setLimit Violations" max_length="4000" name="setlimit_violations" type="string"/>
         <element label="Review Notes" max_length="4000" name="review_notes" type="string"/>
         <element label="Reviewed By" max_length="32" name="reviewed_by" reference="sys_user" type="reference"/>
         <element label="Reviewed On" name="reviewed_on" type="glide_date_time"/>

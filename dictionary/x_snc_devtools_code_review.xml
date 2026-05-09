@@ -1,0 +1,45 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<database>
+    <element attributes="update_synch=true" extends="sys_metadata" label="Code Review" max_length="40" name="x_snc_devtools_code_review" sizeclass="4" type="collection">
+        <element label="Update Set" max_length="32" name="update_set" reference="sys_update_set" type="reference"/>
+        <element label="Parent Update Set" max_length="32" name="parent_update_set" reference="sys_update_set_parent" type="reference"/>
+        <element default_value="update_set" label="Review Type" max_length="40" name="review_type" type="string"/>
+        <element default_value="pending" label="Compliance Status" max_length="40" name="compliance_status" type="string"/>
+
+        <!-- Per-check status fields -->
+        <element label="OOB Check Status" max_length="40" name="oob_check_status" type="string"/>
+        <element label="Comments Check Status" max_length="40" name="comments_check_status" type="string"/>
+        <element label="Hardcoded Sys ID Check Status" max_length="40" name="hardcoded_sysid_check_status" type="string"/>
+        <element label="Deprecated gs.print Check Status" max_length="40" name="gs_print_check_status" type="string"/>
+        <element label="eval() Check Status" max_length="40" name="eval_check_status" type="string"/>
+        <element label="setLimit Check Status" max_length="40" name="setlimit_check_status" type="string"/>
+        <element label="current.update() Check Status" max_length="40" name="current_update_check_status" type="string"/>
+        <element label="Dot-Walk sys_id Check Status" max_length="40" name="dot_walk_sysid_check_status" type="string"/>
+        <element label="gs.sleep() Check Status" max_length="40" name="gs_sleep_check_status" type="string"/>
+        <element label="gs.log() Check Status" max_length="40" name="gs_log_check_status" type="string"/>
+        <element label="alert() Check Status" max_length="40" name="alert_check_status" type="string"/>
+        <element label="setWorkflow(false) Check Status" max_length="40" name="setworkflow_false_check_status" type="string"/>
+        <element label="Synchronous AJAX Check Status" max_length="40" name="sync_ajax_check_status" type="string"/>
+        <element label="GlideRecord in Client Script Check" max_length="40" name="gr_in_client_check_status" type="string"/>
+
+        <!-- Per-check violation detail fields -->
+        <element label="OOB Violations" max_length="4000" name="oob_violations" type="string"/>
+        <element label="Missing Comments" max_length="4000" name="missing_comments" type="string"/>
+        <element label="Hardcoded Sys ID Violations" max_length="4000" name="hardcoded_sysid_violations" type="string"/>
+        <element label="Deprecated gs.print Violations" max_length="4000" name="gs_print_violations" type="string"/>
+        <element label="eval() Violations" max_length="4000" name="eval_violations" type="string"/>
+        <element label="Missing setLimit Violations" max_length="4000" name="setlimit_violations" type="string"/>
+        <element label="current.update() Violations" max_length="4000" name="current_update_violations" type="string"/>
+        <element label="Dot-Walk sys_id Violations" max_length="4000" name="dot_walk_sysid_violations" type="string"/>
+        <element label="gs.sleep() Violations" max_length="4000" name="gs_sleep_violations" type="string"/>
+        <element label="gs.log() Violations" max_length="4000" name="gs_log_violations" type="string"/>
+        <element label="alert() Violations" max_length="4000" name="alert_violations" type="string"/>
+        <element label="setWorkflow(false) Violations" max_length="4000" name="setworkflow_false_violations" type="string"/>
+        <element label="Synchronous AJAX Violations" max_length="4000" name="sync_ajax_violations" type="string"/>
+        <element label="GlideRecord in Client Script Violations" max_length="4000" name="gr_in_client_violations" type="string"/>
+
+        <element label="Review Notes" max_length="4000" name="review_notes" type="string"/>
+        <element label="Reviewed By" max_length="32" name="reviewed_by" reference="sys_user" type="reference"/>
+        <element label="Reviewed On" name="reviewed_on" type="glide_date_time"/>
+    </element>
+</database>
